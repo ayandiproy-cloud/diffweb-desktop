@@ -3,7 +3,7 @@
 // Security: no Node.js in the page, sandboxed renderer, only diffweb.com opens inside the app,
 // every other link opens in your normal browser.
 'use strict';
-const { app, BrowserWindow, Menu, Tray, Notification, shell, session, nativeImage, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, Tray, Notification, shell, session, nativeImage, dialog, ipcMain, desktopCapturer } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const fs = require('fs');
@@ -239,11 +239,27 @@ app.whenReady().then(() => {
   settings = loadSettings();
   Menu.setApplicationMenu(null);
 
-  // Allow only what DiffWeb needs: notifications, microphone (voice notes), clipboard. Camera and location are refused.
+  // Allow only what DiffWeb needs: notifications, microphone and camera (voice notes, audio and video calls), clipboard.
+  // Location and everything else are refused. Only DiffWeb's own pages can ask.
   session.defaultSession.setPermissionRequestHandler((wc, permission, cb, details) => {
-    const ok = isOurs(details.requestingUrl || wc.getURL()) && ['notifications', 'media', 'clipboard-sanitized-write', 'clipboard-read'].includes(permission);
-    if (permission === 'media' && details.mediaTypes && details.mediaTypes.includes('video')) return cb(false);
-    cb(ok);
+    cb(isOurs(details.requestingUrl || wc.getURL()) && ['notifications', 'media', 'display-capture', 'clipboard-sanitized-write', 'clipboard-read'].includes(permission));
+  });
+
+  // Screen sharing in a video call: the person picks the screen or window to share. Nothing is shared without a pick.
+  session.defaultSession.setDisplayMediaRequestHandler(async (request, cb) => {
+    try {
+      if (!isOurs(request.frame ? request.frame.url : (win ? win.webContents.getURL() : ''))) return cb({});
+      const all = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } });
+      const list = all.filter((s) => s.name && !/^DiffWeb$/.test(s.name)).slice(0, 8);
+      if (!list.length) return cb({});
+      const names = list.map((s, i) => (s.id.startsWith('screen:') ? (list.filter((x) => x.id.startsWith('screen:')).length > 1 ? 'Screen ' + (i + 1) : 'Whole screen') : s.name.slice(0, 40)));
+      const r = await dialog.showMessageBox(win, {
+        type: 'none', title: 'Share your screen', message: 'What do you want to share?',
+        detail: 'Your camera turns off while you share.', buttons: [...names, 'Cancel'], cancelId: names.length, noLink: true,
+      });
+      if (r.response >= list.length) return cb({});
+      cb({ video: list[r.response] });
+    } catch (e) { cb({}); }
   });
 
   createWindow();
